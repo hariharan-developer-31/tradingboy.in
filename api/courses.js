@@ -25,7 +25,7 @@ export default async function handler(req, res) {
       error = legacy.error;
     }
     if (error) throw error;
-    return json(res, 200, { data: data || [] });
+    return json(res, 200, { data: data || [] }, 'public, s-maxage=60, stale-while-revalidate=300');
   } catch (error) {
     return handleApiError(res, error, 'courses.list');
   }

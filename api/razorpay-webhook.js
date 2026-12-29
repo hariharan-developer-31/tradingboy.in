@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { handleApiError, HttpError, json, requirePost } from './_security.js';
+import { handleApiError, HttpError, json, rateLimit, requirePost } from './_security.js';
 import { getCheckout, razorpayRequest, recordVerifiedPayment, sendPaymentEmails } from './checkout.js';
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
@@ -25,6 +25,7 @@ const signaturesMatch = (actual, expected) => {
 
 export default async function handler(req, res) {
   if (!requirePost(req, res)) return;
+  if (!rateLimit(req, res, { scope: 'razorpay-webhook', limit: 120, windowMs: 60_000 })) return;
   try {
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
     if (!secret || !supabaseUrl || !serviceRoleKey) throw new HttpError(503, 'Webhook is not configured.');

@@ -1,13 +1,13 @@
-import { FormEvent, useEffect, useMemo, useState, useRef } from 'react';
+import { FormEvent, Suspense, lazy, useEffect, useMemo, useState, useRef } from 'react';
 import { ArrowLeft, ArrowUpRight, AtSign, BookOpen, CheckCircle, Clock, Copy, CreditCard, Download, Edit3, Eye, EyeOff, Globe, History, Instagram, Loader2, LogOut, Mail, MapPin, MessageSquareQuote, Paperclip, Plus, RefreshCcw, Send, Ticket, Trash2, Upload, X } from 'lucide-react';
-import PositionCalculator from './components/PositionCalculator';
 import aboutImageUrl from './assets/About us.webp';
 import forexMasteryThumbnail from './assets/course-forex-mastery.webp';
 import fundedTraderThumbnail from './assets/course-funded-trader.webp';
 
+const PositionCalculator = lazy(() => import('./components/PositionCalculator'));
+const TestimonialCarousel = lazy(() => import('./components/TestimonialCarousel'));
+
 const logoUrl = '/logo.png';
-import useEmblaCarousel from 'embla-carousel-react';
-import AutoScroll from 'embla-carousel-auto-scroll';
 
 const DEFAULT_COURSE = 'Complete Forex Mastery';
 const PROMO_COUPON_CODE = 'TB1500';
@@ -329,38 +329,6 @@ const courseThumbnail = (course: Pick<PublicCourse, 'title' | 'thumbnail_url'>) 
 
 const courseSlug = (title: string) => (title.toLowerCase().includes('funded') ? 'funded-trader-blueprint' : 'forex-mastery');
 
-function TestimonialCarousel({ testimonials, direction = 'forward', onSelect }: { testimonials: Testimonial[], direction?: 'forward' | 'backward', onSelect: (t: Testimonial) => void }) {
-  const [emblaRef] = useEmblaCarousel({ loop: true, dragFree: true }, [
-    AutoScroll({ playOnInit: true, direction, speed: 1, stopOnInteraction: false, stopOnMouseEnter: true })
-  ]);
-
-  return (
-    <div className="overflow-hidden w-full cursor-grab active:cursor-grabbing" ref={emblaRef}>
-      <div className="flex gap-6 px-6 py-2">
-        {testimonials.map((item, i) => (
-          <article key={`${direction}-${item.id}-${i}`} onClick={() => onSelect(item)} className="max-md:snap-center smooth-card w-[280px] sm:w-[360px] shrink-0 border border-white/10 bg-white/[0.03] p-5 hover:border-electric/35 cursor-pointer ml-6 first:ml-0">
-            <div className="mb-4 flex items-center gap-3">
-              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-white/10 bg-black">
-                <div className="flex h-full w-full items-center justify-center bg-electric/10 font-podium text-lg text-electric uppercase">{item.name.charAt(0)}</div>
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="font-inter text-sm font-semibold text-white truncate">{item.name}</div>
-                <div className="font-inter text-[10px] uppercase tracking-widest text-electric truncate">{item.role}</div>
-              </div>
-            </div>
-            <p className="font-inter text-sm leading-relaxed text-white/75 line-clamp-3">"{item.quote}"</p>
-            {item.photo_url && (
-              <div className="mt-4 overflow-hidden rounded-lg border border-white/10 bg-black aspect-[4/3] pointer-events-none">
-                <img src={item.photo_url} alt={`${item.name} trading result`} loading="lazy" decoding="async" className="w-full h-full object-contain hover:scale-105 transition duration-500 pointer-events-none" />
-              </div>
-            )}
-          </article>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function MainApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
@@ -577,13 +545,27 @@ function MainApp() {
   useEffect(() => {
     const handleScroll = () => setHasScrolled(window.scrollY > 24);
     handleScroll();
-    window.addEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setPromoOpen(true), 5000);
-    return () => window.clearTimeout(timer);
+    let opened = false;
+    const openPromoOnce = () => {
+      if (opened) return;
+      opened = true;
+      setPromoOpen(true);
+      window.removeEventListener('scroll', onScroll);
+    };
+    const onScroll = () => {
+      if (window.scrollY > 360) openPromoOnce();
+    };
+    const timer = window.setTimeout(openPromoOnce, 12000);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, []);
 
   useEffect(() => {
@@ -686,11 +668,14 @@ function MainApp() {
   }, [publicCourses]);
 
   useEffect(() => {
-    const loadPublicCourses = async () => {
-      try {
-        const response = await fetch('/api/courses');
-        const result = await response.json();
-        const data = response.ok && Array.isArray(result.data) ? result.data as PublicCourse[] : [];
+    const loadPublicData = async () => {
+      const [coursesResult, testimonialsResult] = await Promise.allSettled([
+        fetch('/api/courses').then(async (response) => ({ ok: response.ok, body: await response.json() })),
+        fetch('/api/testimonials').then(async (response) => ({ ok: response.ok, body: await response.json() })),
+      ]);
+
+      if (coursesResult.status === 'fulfilled' && coursesResult.value.ok && Array.isArray(coursesResult.value.body.data)) {
+        const data = coursesResult.value.body.data as PublicCourse[];
         if (data.length > 0) {
           setPublicCourses(data);
           setJoinForm((current) => ({
@@ -698,19 +683,15 @@ function MainApp() {
             courseName: data.some((course) => course.title === current.courseName) ? current.courseName : data[0].title,
           }));
         }
-      } catch {
-        // The built-in courses keep the page usable during a temporary API outage.
       }
 
-      try {
-        const response = await fetch('/api/testimonials');
-        const result = await response.json();
-        if (response.ok && Array.isArray(result.data)) setTestimonials(result.data as Testimonial[]);
-      } catch {
+      if (testimonialsResult.status === 'fulfilled' && testimonialsResult.value.ok && Array.isArray(testimonialsResult.value.body.data)) {
+        setTestimonials(testimonialsResult.value.body.data as Testimonial[]);
+      } else {
         setTestimonials([]);
       }
     };
-    loadPublicCourses();
+    void loadPublicData();
   }, []);
 
   useEffect(() => {
@@ -1516,9 +1497,9 @@ function MainApp() {
       <a href="#main-content" className="fixed left-4 top-4 z-[100] -translate-y-24 bg-electric px-4 py-3 text-xs font-bold uppercase tracking-widest text-black transition focus:translate-y-0">Skip to content</a>
       {!adminOpen && (
         <header className={`fixed inset-x-0 top-0 z-40 px-5 py-3 transition-all duration-500 sm:px-8 lg:px-12 lg:py-4 ${hasScrolled ? 'border-b border-white/10 bg-ink/90 shadow-[0_18px_60px_rgba(0,0,0,0.35)] backdrop-blur-xl' : 'border-b border-transparent bg-transparent'}`}>
-        <nav className="flex items-center justify-between">
+        <nav className="flex items-center justify-between" aria-label="Main navigation">
           <a href="#home" className="flex items-center gap-2.5" aria-label="Trading Boy home">
-            <img src={logoUrl} alt="Trading Boy Academy Logo" className="h-12 w-auto object-contain sm:h-14" />
+            <img src={logoUrl} alt="Trading Boy Academy Logo" width={902} height={391} fetchPriority="high" decoding="sync" className="h-12 w-auto object-contain sm:h-14" />
           </a>
           <div className="hidden items-center gap-7 md:flex lg:gap-10">
             {headerNavLinks.map((link) => (
@@ -1531,9 +1512,9 @@ function MainApp() {
           </div>
           <button onClick={() => openCheckout()} className="group hidden items-center gap-2 bg-electric px-4 py-2.5 font-inter text-[11px] font-bold uppercase tracking-widest text-black shadow-glow transition hover:bg-skyline md:flex">
             Join Now
-            <ArrowUpRight className="h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+            <ArrowUpRight className="h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" aria-hidden="true" />
           </button>
-          <button type="button" className="space-y-1.5 md:hidden" onClick={() => setMenuOpen(true)}>
+          <button type="button" className="space-y-1.5 p-2 md:hidden" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>
             <span className="block h-0.5 w-7 bg-white" />
             <span className="block h-0.5 w-7 bg-white" />
             <span className="block h-0.5 w-7 bg-white" />
@@ -1543,7 +1524,7 @@ function MainApp() {
       )}
 
       {!adminOpen && (
-        <div className={`fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-ink transition duration-500 md:hidden ${menuOpen ? 'visible opacity-100' : 'invisible opacity-0'}`}>
+        <div aria-hidden={!menuOpen} className={`fixed inset-0 z-50 overflow-y-auto overscroll-contain bg-ink transition duration-500 md:hidden ${menuOpen ? 'visible opacity-100' : 'invisible opacity-0'}`}>
         <div className="flex justify-end px-5 py-5">
           <button onClick={() => setMenuOpen(false)} aria-label="Close menu">
             <X className="h-8 w-8" />
@@ -1592,26 +1573,26 @@ function MainApp() {
                   <span className="block whitespace-nowrap bg-gradient-to-r from-electric via-skyline to-white bg-clip-text text-transparent">Master Structure.</span>
                 </span>
               </h1>
-              <p className="mx-auto mt-8 max-w-2xl font-inter text-sm leading-relaxed text-white/58 sm:text-base animate-hero-copy">
+              <p className="mx-auto mt-8 max-w-2xl font-inter text-sm leading-relaxed text-white/75 sm:text-base animate-hero-copy">
                 Practical trading courses for serious learners who want process, risk control, and disciplined execution.
               </p>
               <div className="mt-8 flex flex-nowrap items-center justify-center gap-2.5 sm:gap-3 animate-hero-actions">
                 <a href="#course" className="hero-cta-glow group inline-flex min-h-12 items-center justify-center bg-electric px-5 py-3 font-inter text-[10px] font-bold uppercase tracking-[0.16em] text-black shadow-glow transition hover:bg-skyline sm:min-w-[165px] sm:px-6 sm:text-[11px] whitespace-nowrap">
                   Join Course
-                  <ArrowUpRight className="ml-2 h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                  <ArrowUpRight className="ml-2 h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" aria-hidden="true" />
                 </a>
-                <a href="#course" className="inline-flex min-h-12 items-center justify-center border border-white/20 bg-white/[0.03] px-5 py-3 font-inter text-[10px] font-bold uppercase tracking-[0.16em] text-white/75 transition hover:border-electric/60 hover:text-white sm:min-w-[165px] sm:px-6 sm:text-[11px] whitespace-nowrap">
+                <a href="#course" className="inline-flex min-h-12 items-center justify-center border border-white/20 bg-white/[0.03] px-5 py-3 font-inter text-[10px] font-bold uppercase tracking-[0.16em] text-white/85 transition hover:border-electric/60 hover:text-white sm:min-w-[165px] sm:px-6 sm:text-[11px] whitespace-nowrap">
                   View Courses
                 </a>
               </div>
             </div>
           </section>
 
-          <section id="about" className="section-rise bg-ink px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
+          <section id="about" className="section-rise below-fold-section bg-ink px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
             <div className="mx-auto grid max-w-7xl gap-10 lg:grid-cols-2 lg:items-center">
               <div className="group relative overflow-hidden border border-electric/20 bg-black p-2 shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
                 <div className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-t from-black/45 via-transparent to-electric/10" />
-                <img src={aboutImageUrl} alt="A bright professional trading education workspace" loading="lazy" decoding="async" className="h-[420px] w-full object-cover object-center transition duration-700 group-hover:scale-[1.025] sm:h-[480px] lg:h-[520px]" />
+                <img src={aboutImageUrl} alt="A bright professional trading education workspace" width={1536} height={1024} loading="lazy" decoding="async" className="h-[420px] w-full object-cover object-center transition duration-700 group-hover:scale-[1.025] sm:h-[480px] lg:h-[520px]" />
                 <div className="absolute bottom-6 left-6 z-20 border border-white/15 bg-black/75 px-4 py-3 backdrop-blur-md">
                   <div className="font-podium text-2xl text-white">5+ Years</div>
                   <div className="mt-1 font-inter text-[9px] uppercase tracking-[0.24em] text-electric">Empowering traders</div>
@@ -1630,12 +1611,12 @@ function MainApp() {
             </div>
           </section>
 
-          <section id="course" className="section-rise bg-black px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
+          <section id="course" className="section-rise below-fold-section bg-black px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
             <div className="mx-auto max-w-7xl">
               <div className="mb-10 max-w-3xl">
                 <div className="mb-4 font-inter text-xs uppercase tracking-[0.3em] text-electric">Courses</div>
                 <h2 className="font-podium text-[2.5rem] uppercase leading-none text-white sm:text-6xl lg:text-7xl">Start your trading journey today</h2>
-                <p className="mt-6 font-inter text-white/65">Select the course that matches your goals and begin learning professional trading with a structured, step-by-step approach.</p>
+                <p className="mt-6 font-inter text-white/70">Select the course that matches your goals and begin learning professional trading with a structured, step-by-step approach.</p>
               </div>
               <div className="grid items-stretch gap-5 md:grid-cols-2 lg:gap-6">
                 {publicCourses.map((course) => {
@@ -1644,16 +1625,16 @@ function MainApp() {
                   const percent = offerPercent(normalPrice, offerPrice);
                   return (
                     <article key={course.id || course.title} className="smooth-card flex h-full flex-col overflow-hidden border border-white/10 bg-ink shadow-glow hover:border-electric/35 hover:shadow-neon-blue">
-                      <img src={courseThumbnail(course)} alt={course.title} loading="lazy" decoding="async" className="aspect-[16/7] w-full object-cover md:aspect-[16/8] lg:aspect-[16/7]" />
+                      <img src={courseThumbnail(course)} alt={course.title} width={1672} height={941} loading="lazy" decoding="async" className="aspect-[16/7] w-full object-cover md:aspect-[16/8] lg:aspect-[16/7]" />
                       <div className="flex flex-1 flex-col p-5 sm:p-6 md:p-5 lg:p-6">
                         <div className="font-inter text-[10px] uppercase tracking-[0.3em] text-electric lg:text-xs">Course</div>
                         <h3 className="mt-3 font-podium text-[2rem] uppercase leading-[0.98] text-white sm:text-[2.5rem] md:text-[1.75rem] lg:mt-4 lg:text-[2.5rem] xl:text-5xl">{course.title}</h3>
-                        <p className="mt-4 font-inter text-xs leading-relaxed text-white/65 sm:text-sm md:text-[11px] lg:mt-5 lg:text-sm">{course.description}</p>
+                        <p className="mt-4 font-inter text-xs leading-relaxed text-white/70 sm:text-sm md:text-[11px] lg:mt-5 lg:text-sm">{course.description}</p>
                         <div className="mt-5 flex flex-wrap items-end gap-2.5 font-inter lg:mt-7 lg:gap-3">
                           <div className="text-3xl font-bold text-white md:text-[1.65rem] lg:text-4xl">{money(offerPrice)}</div>
                           {percent > 0 && (
                             <>
-                              <div className="pb-1 text-xs text-white/40 line-through lg:text-sm">{money(normalPrice)}</div>
+                              <div className="pb-1 text-xs text-white/60 line-through lg:text-sm">{money(normalPrice)}</div>
                               <div className="mb-1 bg-electric px-2 py-1 text-[8px] font-bold uppercase tracking-widest text-black lg:px-2.5 lg:text-[10px]">{percent}% Off</div>
                             </>
                           )}
@@ -1664,7 +1645,7 @@ function MainApp() {
                           </button>
                           <button onClick={() => openCheckout(course.title)} className="group inline-flex min-w-0 flex-1 items-center justify-center bg-electric px-3 py-3 font-inter text-[9px] font-bold uppercase tracking-[0.1em] text-black transition hover:bg-skyline sm:px-4 sm:text-[10px] md:px-2 md:text-[8px] lg:px-6 lg:py-4 lg:text-xs lg:tracking-widest">
                             Join Course
-                            <ArrowUpRight className="ml-1 h-3.5 w-3.5 shrink-0 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 lg:ml-2 lg:h-4 lg:w-4" />
+                            <ArrowUpRight className="ml-1 h-3.5 w-3.5 shrink-0 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 lg:ml-2 lg:h-4 lg:w-4" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
@@ -1675,40 +1656,42 @@ function MainApp() {
             </div>
           </section>
 
-          <section id="results" className="section-rise bg-ink py-20 lg:py-28 overflow-hidden">
+          <section id="results" className="section-rise below-fold-section bg-ink py-20 lg:py-28 overflow-hidden">
             <div className="mx-auto max-w-7xl px-6 sm:px-10 lg:px-16">
               <div className="mb-10 flex flex-col justify-between gap-4 md:flex-row md:items-end">
                 <div>
                   <div className="mb-4 font-inter text-xs uppercase tracking-[0.3em] text-electric">Testimonials</div>
                   <h2 className="font-podium text-[2.5rem] uppercase leading-none text-white sm:text-6xl">Members Review.</h2>
                 </div>
-                <p className="max-w-md font-inter text-sm text-white/60">Results vary by student. The courses focus on process, discipline, and risk-first decision making.</p>
+                <p className="max-w-md font-inter text-sm text-white/70">Results vary by student. The courses focus on process, discipline, and risk-first decision making.</p>
               </div>
             </div>
             
             {testimonials.length > 0 ? (
-              <div className="flex flex-col gap-6 relative w-full overflow-hidden py-4">
-                <TestimonialCarousel
-                  direction="forward"
-                  onSelect={setSelectedTestimonial}
-                  testimonials={[...testimonials.slice(0, Math.ceil(testimonials.length / 2)), ...testimonials.slice(0, Math.ceil(testimonials.length / 2)), ...testimonials.slice(0, Math.ceil(testimonials.length / 2))]}
-                />
-                {testimonials.length > 1 && (
+              <Suspense fallback={<div className="mx-auto max-w-7xl px-6 py-10 font-inter text-sm text-white/65 sm:px-10 lg:px-16">Loading reviews...</div>}>
+                <div className="flex flex-col gap-6 relative w-full overflow-hidden py-4">
                   <TestimonialCarousel
-                    direction="backward"
+                    direction="forward"
                     onSelect={setSelectedTestimonial}
-                    testimonials={[...testimonials.slice(Math.ceil(testimonials.length / 2)), ...testimonials.slice(Math.ceil(testimonials.length / 2)), ...testimonials.slice(Math.ceil(testimonials.length / 2))]}
+                    testimonials={[...testimonials.slice(0, Math.ceil(testimonials.length / 2)), ...testimonials.slice(0, Math.ceil(testimonials.length / 2)), ...testimonials.slice(0, Math.ceil(testimonials.length / 2))]}
                   />
-                )}
-              </div>
+                  {testimonials.length > 1 && (
+                    <TestimonialCarousel
+                      direction="backward"
+                      onSelect={setSelectedTestimonial}
+                      testimonials={[...testimonials.slice(Math.ceil(testimonials.length / 2)), ...testimonials.slice(Math.ceil(testimonials.length / 2)), ...testimonials.slice(Math.ceil(testimonials.length / 2))]}
+                    />
+                  )}
+                </div>
+              </Suspense>
             ) : (
-              <div className="mx-auto max-w-7xl px-6 py-10 font-inter text-sm text-white/45 sm:px-10 lg:px-16">No member results are published yet.</div>
+              <div className="mx-auto max-w-7xl px-6 py-10 font-inter text-sm text-white/65 sm:px-10 lg:px-16">No member results are published yet.</div>
             )}
 
 
           </section>
 
-          <section id="faq" className="section-rise bg-black px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
+          <section id="faq" className="section-rise below-fold-section bg-black px-6 py-20 sm:px-10 lg:px-16 lg:py-28">
             <div className="mx-auto grid max-w-7xl gap-10 lg:grid-cols-[0.8fr_1.2fr]">
               <div>
                 <div className="mb-4 font-inter text-xs uppercase tracking-[0.3em] text-electric">FAQ</div>
@@ -1718,7 +1701,7 @@ function MainApp() {
                 {faqs.map(([question, answer]) => (
                   <div key={question} className="smooth-card border border-white/10 p-6 hover:border-electric/35">
                     <h3 className="font-inter text-lg font-semibold text-white">{question}</h3>
-                    <p className="mt-3 font-inter text-sm leading-relaxed text-white/60">{answer}</p>
+                    <p className="mt-3 font-inter text-sm leading-relaxed text-white/70">{answer}</p>
                   </div>
                 ))}
               </div>
@@ -1728,7 +1711,7 @@ function MainApp() {
       )}
 
       {!adminOpen && (
-        <footer className="relative overflow-hidden border-t border-electric/20 bg-[#080d12] px-5 sm:px-10 lg:px-16">
+        <footer className="below-fold-section relative overflow-hidden border-t border-electric/20 bg-[#080d12] px-5 sm:px-10 lg:px-16">
           <div className="pointer-events-none absolute left-1/2 top-0 h-44 w-[80%] -translate-x-1/2 bg-electric/10 blur-[90px]" />
           <div className="relative mx-auto max-w-7xl font-inter">
             <div className="flex flex-col gap-6 border-b border-white/10 py-9 sm:flex-row sm:items-center sm:justify-between sm:py-12">
@@ -1738,22 +1721,22 @@ function MainApp() {
               </div>
               <a href="#course" className="group inline-flex min-h-12 w-full items-center justify-center bg-electric px-5 py-3 text-[10px] font-bold uppercase tracking-[0.16em] text-black transition hover:bg-skyline sm:w-auto sm:min-w-[190px]">
                 Explore courses
-                <ArrowUpRight className="ml-2 h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                <ArrowUpRight className="ml-2 h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" aria-hidden="true" />
               </a>
             </div>
 
             <div className="grid gap-7 py-8 sm:grid-cols-[1fr_auto] sm:items-end sm:py-10">
               <div>
                 <a href="#home" aria-label="Trading Boy Academy home" className="inline-flex items-center">
-                  <img src={logoUrl} alt="Trading Boy Academy" loading="lazy" decoding="async" className="h-11 w-auto object-contain sm:h-14" />
+                  <img src={logoUrl} alt="Trading Boy Academy" width={902} height={391} loading="lazy" decoding="async" className="h-11 w-auto object-contain sm:h-14" />
                 </a>
-                <p className="mt-4 max-w-sm text-xs leading-relaxed text-white/50 sm:text-sm">Practical forex, gold, and funded-account education built around discipline, risk control, and repeatable execution.</p>
+                <p className="mt-4 max-w-sm text-xs leading-relaxed text-white/65 sm:text-sm">Practical forex, gold, and funded-account education built around discipline, risk control, and repeatable execution.</p>
                 <div className="mt-5 flex items-center gap-2.5" aria-label="Trading Boy social media">
                   <a href="https://www.instagram.com/trading_boy_tamil/?hl=en" target="_blank" rel="noreferrer" aria-label="Follow Trading Boy on Instagram" className="group flex h-10 w-10 items-center justify-center border border-white/15 bg-gradient-to-br from-[#833ab4] via-[#fd1d1d] to-[#fcb045] text-white shadow-[0_8px_24px_rgba(225,48,108,0.2)] transition hover:-translate-y-0.5 hover:shadow-[0_10px_30px_rgba(225,48,108,0.38)]">
-                    <Instagram className="h-[19px] w-[19px] stroke-[2.2] transition group-hover:scale-110" />
+                    <Instagram className="h-[19px] w-[19px] stroke-[2.2] transition group-hover:scale-110" aria-hidden="true" />
                   </a>
                   <a href="https://www.threads.com/@trading_boy_tamil" target="_blank" rel="noreferrer" aria-label="Follow Trading Boy on Threads" className="group flex h-10 w-10 items-center justify-center border border-white/80 bg-white text-black shadow-[0_8px_24px_rgba(255,255,255,0.1)] transition hover:-translate-y-0.5 hover:shadow-[0_10px_30px_rgba(255,255,255,0.22)]">
-                    <AtSign className="h-[20px] w-[20px] stroke-[2.4] transition group-hover:scale-110" />
+                    <AtSign className="h-[20px] w-[20px] stroke-[2.4] transition group-hover:scale-110" aria-hidden="true" />
                   </a>
                   <a href="https://www.youtube.com/@trading_boy" target="_blank" rel="noreferrer" aria-label="Watch Trading Boy on YouTube" className="group flex h-10 w-10 items-center justify-center border border-[#ff4d4d] bg-[#ff0000] text-white shadow-[0_8px_24px_rgba(255,0,0,0.2)] transition hover:-translate-y-0.5 hover:shadow-[0_10px_30px_rgba(255,0,0,0.38)]">
                     <svg viewBox="0 0 24 24" aria-hidden="true" className="h-[22px] w-[22px] transition group-hover:scale-110">
@@ -1766,15 +1749,15 @@ function MainApp() {
 
               <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-5 gap-y-3 sm:justify-end lg:gap-x-7">
                 {footerPageLinks.map(([label, href]) => (
-                  <a key={href} href={href} className="text-[9px] font-semibold uppercase tracking-[0.18em] text-white/55 transition hover:text-electric sm:text-[10px]">
+                  <a key={href} href={href} className="text-[9px] font-semibold uppercase tracking-[0.18em] text-white/75 transition hover:text-electric sm:text-[10px]">
                     {label}
                   </a>
                 ))}
-                <button onClick={() => { setSupportOpen(true); setSupportSubmitted(false); setSupportStatus(''); }} className="text-[9px] font-semibold uppercase tracking-[0.18em] text-white/55 transition hover:text-electric sm:text-[10px]">Support</button>
+                <button onClick={() => { setSupportOpen(true); setSupportSubmitted(false); setSupportStatus(''); }} className="text-[9px] font-semibold uppercase tracking-[0.18em] text-white/75 transition hover:text-electric sm:text-[10px]">Support</button>
               </nav>
             </div>
 
-            <div className="flex items-center justify-between gap-4 border-t border-white/10 py-5 text-[8px] uppercase tracking-[0.14em] text-white/30 sm:text-[9px] sm:tracking-[0.2em]">
+            <div className="flex items-center justify-between gap-4 border-t border-white/10 py-5 text-[8px] uppercase tracking-[0.14em] text-white/60 sm:text-[9px] sm:tracking-[0.2em]">
               <span>© 2026 Trading Boy</span>
               <span className="text-right">Education · Discipline · Execution</span>
             </div>
@@ -2243,10 +2226,10 @@ function MainApp() {
       )}
 
       {selectedTestimonial && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-6 backdrop-blur-sm page-enter" onClick={() => setSelectedTestimonial(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-6 backdrop-blur-sm page-enter" onClick={() => setSelectedTestimonial(null)} role="dialog" aria-modal="true" aria-label="Student review">
           <div className="relative w-full max-w-2xl bg-ink p-8 border border-white/10 shadow-glow" onClick={(e) => e.stopPropagation()}>
-            <button onClick={() => setSelectedTestimonial(null)} className="absolute right-4 top-4 text-white/50 hover:text-white transition">
-              <X className="h-6 w-6" />
+            <button onClick={() => setSelectedTestimonial(null)} aria-label="Close testimonial" className="absolute right-4 top-4 text-white/60 hover:text-white transition">
+              <X className="h-6 w-6" aria-hidden="true" />
             </button>
             <div className="mb-6 flex items-center gap-4">
               <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full border border-white/10 bg-black">
@@ -3227,7 +3210,7 @@ function PublicPage({ path }: { path: string }) {
     <div className="min-h-screen bg-ink text-white">
       <header className="border-b border-white/10 bg-[#080d12]/95 px-5 py-4 sm:px-10 lg:px-16">
         <nav className="mx-auto flex max-w-7xl items-center" aria-label="Page navigation">
-          <a href="/" aria-label="TradingBoy home"><img src={logoUrl} alt="TradingBoy" className="h-12 w-auto sm:h-14" /></a>
+          <a href="/" aria-label="TradingBoy home"><img src={logoUrl} alt="TradingBoy" width={902} height={391} className="h-12 w-auto sm:h-14" /></a>
         </nav>
       </header>
 
@@ -3286,9 +3269,9 @@ function PublicPage({ path }: { path: string }) {
 
       <footer className="border-t border-white/10 bg-[#080d12] px-6 py-8 sm:px-10 lg:px-16">
         <div className="mx-auto flex max-w-7xl flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
-          <span className="font-inter text-[9px] uppercase tracking-[0.2em] text-white/30">© 2026 Trading Boy</span>
+          <span className="font-inter text-[9px] uppercase tracking-[0.2em] text-white/60">© 2026 Trading Boy</span>
           <nav className="flex flex-wrap gap-x-5 gap-y-3" aria-label="Legal navigation">
-            {footerPageLinks.map(([label, href]) => <a key={href} href={href} className={`font-inter text-[9px] font-semibold uppercase tracking-[0.16em] transition hover:text-electric ${href === path ? 'text-electric' : 'text-white/50'}`}>{label}</a>)}
+            {footerPageLinks.map(([label, href]) => <a key={href} href={href} className={`font-inter text-[9px] font-semibold uppercase tracking-[0.16em] transition hover:text-electric ${href === path ? 'text-electric' : 'text-white/70'}`}>{label}</a>)}
           </nav>
         </div>
       </footer>
@@ -3298,7 +3281,7 @@ function PublicPage({ path }: { path: string }) {
 
 export default function App() {
   const path = window.location.pathname.replace(/\/$/, '') || '/';
-  if (path === '/position-calculator') return <PositionCalculator />;
+  if (path === '/position-calculator') return <Suspense fallback={<div className="min-h-screen bg-ink" />}><PositionCalculator /></Suspense>;
   if (path === '/about' || path === '/contact' || policyPages[path]) return <PublicPage path={path} />;
   return <MainApp />;
 }

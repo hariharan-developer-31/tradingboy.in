@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import { randomInt, randomUUID, scryptSync } from 'node:crypto';
-import { adminOtpCookie, adminSessionCookie, cleanText, clearAdminOtpCookie, clearAdminSessionCookie, clearLegacyAdminOtpCookie, clearLegacyAdminSessionCookie, createAdminOtpChallenge, createAdminSession, decodeJpegDataUrl, hasValidAdminSession, isCouponCode, isEmail, isHttpsUrl, isUuid, json, logServerError, rateLimit, readJsonBody, requirePost, requireTrustedOrigin, safeEqual, verifyAdminOtpChallenge } from './_security.js';
+import { createHmac, randomInt, randomUUID, scryptSync } from 'node:crypto';
+import { adminOtpCookie, adminSessionCookie, cleanText, clearAdminOtpCookie, clearAdminSessionCookie, clearLegacyAdminOtpCookie, clearLegacyAdminSessionCookie, createAdminOtpChallenge, createAdminSession, decodeJpegDataUrl, handleApiError, hasValidAdminSession, HttpError, isCouponCode, isEmail, isHttpsUrl, isSafeAttachmentPath, isUuid, json, logServerError, rateLimit, readJsonBody, requirePost, requireTrustedOrigin, safeEqual, sanitizeFilename, verifyAdminOtpChallenge } from './_security.js';
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -12,7 +12,7 @@ const fallbackAdminPasscodeDigest = 'jEcP8ozQj-3XfVtbPd3QNmTxv7as6DomgQEwqM99axc
 
 const hasAdminPasscode = Boolean(adminPasscode || fallbackAdminPasscodeDigest);
 const isValidAdminPasscode = (submittedPasscode) => {
-  if (adminPasscode && safeEqual(submittedPasscode, adminPasscode)) return true;
+  if (adminPasscode) return Boolean(adminPasscode && safeEqual(submittedPasscode, adminPasscode));
   const submittedDigest = scryptSync(String(submittedPasscode || ''), fallbackAdminPasscodeSalt, 32).toString('base64url');
   return safeEqual(submittedDigest, fallbackAdminPasscodeDigest);
 };
@@ -153,8 +153,8 @@ export default async function handler(req, res) {
     return json(res, error.status || 400, { error: error.message || 'Invalid request.' });
   }
 
-  const action = body.action;
-  const sessionSecret = process.env.ADMIN_SESSION_SECRET || serviceRoleKey;
+  const action = cleanText(body.action, 40);
+  const sessionSecret = process.env.ADMIN_SESSION_SECRET || createHmac('sha256', serviceRoleKey).update('tb-admin-session-key-v1').digest('hex');
   if (action === 'login') {
     if (!rateLimit(req, res, { scope: 'admin-login', limit: 5, windowMs: 15 * 60_000 })) return;
     if (!isValidAdminPasscode(body.passcode)) return json(res, 401, { error: 'Invalid admin passcode.' });
@@ -190,6 +190,7 @@ export default async function handler(req, res) {
 
   const admin = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
+  try {
   if (action === 'orders') {
     const { data, error } = await admin
       .from('course_orders')
@@ -199,10 +200,7 @@ export default async function handler(req, res) {
       .order('created_at', { ascending: false })
       .limit(1000);
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { data: data || [] });
     return;
@@ -219,10 +217,7 @@ export default async function handler(req, res) {
       .select('id, course_name, full_name, email, final_amount, payment_status')
       .single();
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     let courseDriveUrl = null;
     let courseDiscordUrl = null;
@@ -254,15 +249,15 @@ export default async function handler(req, res) {
     const driveAccessStatus = cleanText(body.driveAccessStatus, 20).toLowerCase();
     if (!isUuid(body.orderId) || !['pending', 'granted'].includes(driveAccessStatus)) return json(res, 400, { error: 'A valid order and Drive access status are required.' });
     const { data: existing, error: existingError } = await admin.from('course_orders').select('id, course_name, full_name, email, final_amount, payment_status, drive_access_status').eq('id', body.orderId).single();
-    if (existingError) return json(res, 500, { error: existingError.message });
+    if (existingError) throw existingError;
     if (driveAccessStatus === 'granted' && existing.payment_status !== 'paid') return json(res, 400, { error: 'Drive access can only be granted after payment is paid.' });
     if (existing.drive_access_status === driveAccessStatus) return json(res, 200, { ok: true, unchanged: true, emailSent: null });
     const { error: updateError } = await admin.from('course_orders').update({ drive_access_status: driveAccessStatus }).eq('id', body.orderId);
-    if (updateError) return json(res, 500, { error: updateError.message });
+    if (updateError) throw updateError;
     if (driveAccessStatus === 'pending') return json(res, 200, { ok: true, emailSent: null });
 
     const { data: course, error: courseError } = await admin.from('courses').select('drive_url, discord_url').eq('title', existing.course_name).maybeSingle();
-    if (courseError) return json(res, 500, { error: courseError.message });
+    if (courseError) throw courseError;
     if (!isHttpsUrl(course?.drive_url)) {
       await admin.from('course_orders').update({ drive_access_status: 'pending' }).eq('id', body.orderId);
       return json(res, 400, { error: 'Add a valid HTTPS Google Drive link to this course before granting access.' });
@@ -291,18 +286,12 @@ export default async function handler(req, res) {
     let recordsQuery = admin.from('course_orders').select('id');
     if (!deleteAll) recordsQuery = recordsQuery.in('id', orderIds);
     const { data: records, error: recordsError } = await recordsQuery;
-    if (recordsError) {
-      json(res, 500, { error: recordsError.message });
-      return;
-    }
+    if (recordsError) throw recordsError;
 
     let deleteQuery = admin.from('course_orders').delete();
     deleteQuery = deleteAll ? deleteQuery.not('id', 'is', null) : deleteQuery.in('id', orderIds);
     const { error: deleteError } = await deleteQuery;
-    if (deleteError) {
-      json(res, 500, { error: deleteError.message });
-      return;
-    }
+    if (deleteError) throw deleteError;
 
     json(res, 200, { ok: true, deleted: records?.length || 0 });
     return;
@@ -312,15 +301,15 @@ export default async function handler(req, res) {
     const size = Number(body.size);
     const originalName = cleanText(body.name, 180).replace(/[^a-zA-Z0-9._ -]/g, '_');
     if (!originalName || !Number.isSafeInteger(size) || size < 1 || size > 10 * 1024 * 1024) return json(res, 400, { error: 'Attachment must be 10 MB or smaller.' });
-    const path = `${crypto.randomUUID()}-${originalName}`;
+    const path = `${randomUUID()}-${originalName}`;
     const { data, error } = await admin.storage.from('mail-attachments').createSignedUploadUrl(path);
-    if (error) return json(res, 500, { error: error.message });
+    if (error) throw error;
     return json(res, 200, { path, signedUrl: data.signedUrl });
   }
 
   if (action === 'supportTickets') {
     const { data, error } = await admin.from('support_tickets').select('id, name, email, subject, message, status, admin_reply, reply_attachment_name, created_at, replied_at').order('created_at', { ascending: false }).limit(500);
-    if (error) return json(res, 500, { error: error.message });
+    if (error) throw error;
     return json(res, 200, { data });
   }
 
@@ -328,11 +317,13 @@ export default async function handler(req, res) {
     if (!isUuid(body.ticketId)) return json(res, 400, { error: 'Invalid support ticket.' });
     const reply = cleanText(body.reply, 5000);
     const attachmentPath = cleanText(body.attachmentPath, 300);
-    const attachmentName = cleanText(body.attachmentName, 180);
+    const attachmentName = sanitizeFilename(body.attachmentName, 180);
     const attachmentType = cleanText(body.attachmentType, 120) || 'application/octet-stream';
     if (!reply) return json(res, 400, { error: 'A reply is required.' });
+    if (attachmentPath && !isSafeAttachmentPath(attachmentPath)) return json(res, 400, { error: 'Invalid attachment path.' });
     const { data: ticket, error: ticketError } = await admin.from('support_tickets').select('id, name, email, subject').eq('id', body.ticketId).maybeSingle();
-    if (ticketError || !ticket) return json(res, 404, { error: 'Support ticket not found.' });
+    if (ticketError) throw ticketError;
+    if (!ticket) return json(res, 404, { error: 'Support ticket not found.' });
     let attachments = [];
     if (attachmentPath && attachmentName) {
       const { data: attachment, error: attachmentError } = await admin.storage.from('mail-attachments').download(attachmentPath);
@@ -342,7 +333,7 @@ export default async function handler(req, res) {
     const delivery = await sendEmail({ to: ticket.email, subject: `Re: ${ticket.subject}`, html: darkEmail(`<div style="font-family:Arial,sans-serif;background:#000;color:#fff;padding:32px"><div style="max-width:620px;margin:auto;border:1px solid #1f2933;padding:28px"><div style="color:#25aef4;letter-spacing:3px;text-transform:uppercase;font-size:12px">Trading Boy Support</div><h2>${escapeHtml(ticket.subject)}</h2><p>Hi ${escapeHtml(ticket.name)},</p><div style="white-space:pre-wrap;color:#cbd5e1;line-height:1.7">${escapeHtml(reply)}</div></div></div>`), attachments });
     if (!delivery.ok) return json(res, 502, { error: 'The reply email could not be delivered.' });
     const { error: updateError } = await admin.from('support_tickets').update({ status: 'replied', admin_reply: reply, reply_attachment_path: attachmentPath || null, reply_attachment_name: attachmentName || null, reply_attachment_type: attachmentPath ? attachmentType : null, replied_at: new Date().toISOString() }).eq('id', ticket.id);
-    if (updateError) return json(res, 500, { error: updateError.message });
+    if (updateError) throw updateError;
     return json(res, 200, { ok: true });
   }
 
@@ -352,10 +343,7 @@ export default async function handler(req, res) {
       .select('id, code, course_name, discount_type, discount_value, active, expires_at, max_uses, current_uses, created_at')
       .order('created_at', { ascending: false });
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { data });
     return;
@@ -372,10 +360,7 @@ export default async function handler(req, res) {
       error = legacy.error;
     }
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { data });
     return;
@@ -413,10 +398,7 @@ export default async function handler(req, res) {
           upsert: true,
         });
 
-      if (uploadError) {
-        json(res, 500, { error: uploadError.message });
-        return;
-      }
+      if (uploadError) throw uploadError;
       const { data: publicUrlData } = admin.storage.from('course-thumbnails').getPublicUrl(imagePath);
       payload.thumbnail_url = publicUrlData.publicUrl;
     } else if (body.thumbnailUrl !== undefined) {
@@ -428,10 +410,7 @@ export default async function handler(req, res) {
       : admin.from('courses').insert(payload);
     const { error } = await query;
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -441,10 +420,7 @@ export default async function handler(req, res) {
     if (!isUuid(body.courseId) || typeof body.active !== 'boolean') return json(res, 400, { error: 'Invalid course update.' });
     const { error } = await admin.from('courses').update({ active: body.active }).eq('id', body.courseId);
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -454,10 +430,7 @@ export default async function handler(req, res) {
     if (!isUuid(body.courseId)) return json(res, 400, { error: 'Invalid course ID.' });
     const { error } = await admin.from('courses').delete().eq('id', body.courseId);
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -499,10 +472,7 @@ export default async function handler(req, res) {
       : admin.from('coupons').upsert(payload, { onConflict: 'code' });
     const { error } = await query;
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -512,10 +482,7 @@ export default async function handler(req, res) {
     if (!isUuid(body.couponId) || typeof body.active !== 'boolean') return json(res, 400, { error: 'Invalid coupon update.' });
     const { error } = await admin.from('coupons').update({ active: body.active }).eq('id', body.couponId);
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -525,10 +492,7 @@ export default async function handler(req, res) {
     if (!isUuid(body.couponId)) return json(res, 400, { error: 'Invalid coupon ID.' });
     const { error } = await admin.from('coupons').delete().eq('id', body.couponId);
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { ok: true });
     return;
@@ -536,10 +500,7 @@ export default async function handler(req, res) {
 
   if (action === 'testimonials') {
     const { data, error } = await admin.from('testimonials').select('*').order('created_at', { ascending: true });
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
     json(res, 200, { data });
     return;
   }
@@ -567,10 +528,7 @@ export default async function handler(req, res) {
           upsert: true,
         });
 
-      if (uploadError) {
-        json(res, 500, { error: uploadError.message });
-        return;
-      }
+      if (uploadError) throw uploadError;
       const { data: publicUrlData } = admin.storage.from('testimonial-photos').getPublicUrl(imagePath);
       payload.photo_url = publicUrlData.publicUrl;
     } else if (body.photoUrl !== undefined) {
@@ -584,10 +542,7 @@ export default async function handler(req, res) {
       : admin.from('testimonials').insert(payload);
     
     const { error } = await query;
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
     json(res, 200, { ok: true });
     return;
   }
@@ -595,10 +550,7 @@ export default async function handler(req, res) {
   if (action === 'deleteTestimonial') {
     if (!isUuid(body.id)) return json(res, 400, { error: 'Invalid testimonial ID.' });
     const { error } = await admin.from('testimonials').delete().eq('id', body.id);
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
     json(res, 200, { ok: true });
     return;
   }
@@ -614,10 +566,7 @@ export default async function handler(req, res) {
       error = legacy.error;
     }
 
-    if (error) {
-      json(res, 500, { error: error.message });
-      return;
-    }
+    if (error) throw error;
 
     json(res, 200, { data });
     return;
@@ -626,14 +575,16 @@ export default async function handler(req, res) {
   if (action === 'campaignAttachmentUrl') {
     if (!isUuid(body.campaignId)) return json(res, 400, { error: 'Invalid campaign ID.' });
     const { data: campaign, error } = await admin.from('email_campaigns').select('attachment_path, attachment_name, attachment_type').eq('id', body.campaignId).maybeSingle();
-    if (error) return json(res, 500, { error: error.message });
+    if (error) throw error;
     if (!campaign?.attachment_path) return json(res, 404, { error: 'This campaign has no stored attachment.' });
+    if (!isSafeAttachmentPath(campaign.attachment_path)) return json(res, 400, { error: 'Invalid stored attachment path.' });
     const { data, error: signedError } = await admin.storage.from('mail-attachments').createSignedUrl(campaign.attachment_path, 10 * 60);
-    if (signedError) return json(res, 500, { error: signedError.message });
+    if (signedError) throw signedError;
     return json(res, 200, { url: data.signedUrl, name: campaign.attachment_name, type: campaign.attachment_type });
   }
 
   if (action === 'sendCampaign') {
+    if (!rateLimit(req, res, { scope: 'admin-campaign', limit: 10, windowMs: 10 * 60_000 })) return;
     const audience = ['all', 'manual'].includes(body.audience) ? body.audience : 'paid';
     const courseName = String(body.courseName || 'all').trim();
     const manualEmails = String(body.manualEmails || body.additionalEmails || '').split(/[\s,;]+/).map((email) => email.trim().toLowerCase()).filter(isEmail).slice(0, 500);
@@ -641,8 +592,9 @@ export default async function handler(req, res) {
     const subject = String(body.subject || '').trim().slice(0, 150);
     const message = String(body.message || '').trim().slice(0, 5000);
     const attachmentPath = cleanText(body.attachmentPath, 300);
-    const attachmentName = cleanText(body.attachmentName, 180);
+    const attachmentName = sanitizeFilename(body.attachmentName, 180);
     const attachmentType = cleanText(body.attachmentType, 120) || 'application/octet-stream';
+    if (attachmentPath && !isSafeAttachmentPath(attachmentPath)) return json(res, 400, { error: 'Invalid attachment path.' });
     let attachments = [];
     if (attachmentPath && attachmentName) {
       const { data: attachment, error: attachmentError } = await admin.storage.from('mail-attachments').download(attachmentPath);
@@ -661,10 +613,7 @@ export default async function handler(req, res) {
       if (courseName && courseName !== 'all' && courseName.toLowerCase() !== 'all courses') recipientQuery = recipientQuery.eq('course_name', courseName);
       recipientQuery = recipientQuery.limit(500);
       const { data, error: recipientError } = await recipientQuery;
-      if (recipientError) {
-        json(res, 500, { error: recipientError.message });
-        return;
-      }
+      if (recipientError) throw recipientError;
       rows = data || [];
     }
 
@@ -716,4 +665,7 @@ export default async function handler(req, res) {
   }
 
   json(res, 400, { error: 'Unknown action.' });
+  } catch (error) {
+    return handleApiError(res, error, `admin.${action || 'unknown'}`);
+  }
 }

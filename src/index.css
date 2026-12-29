@@ -137,14 +137,10 @@
 
   @keyframes hero-rise {
     from {
-      opacity: 0;
-      transform: translateY(38px) scale(0.985);
-      filter: blur(10px);
+      transform: translateY(14px);
     }
     to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-      filter: blur(0);
+      transform: translateY(0);
     }
   }
 
@@ -314,23 +310,34 @@
   }
 
   .animate-hero-kicker {
-    opacity: 0;
-    animation: hero-rise 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+    animation: hero-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .animate-hero-title {
-    opacity: 0;
-    animation: hero-rise 1s cubic-bezier(0.22, 1, 0.36, 1) 0.22s forwards;
+    animation: hero-rise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .animate-hero-copy {
-    opacity: 0;
-    animation: hero-rise 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.38s forwards;
+    animation: hero-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .animate-hero-actions {
-    opacity: 0;
-    animation: hero-rise 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.52s forwards;
+    animation: hero-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .below-fold-section {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 640px;
+  }
+
+  @media (max-width: 767px) {
+    .animate-grid-pan,
+    .animate-soft-drift,
+    .animate-edge-breathe,
+    .hero-glow-orb,
+    .hero-glow-core {
+      animation: none !important;
+    }
   }
 
   .animate-soft-drift {

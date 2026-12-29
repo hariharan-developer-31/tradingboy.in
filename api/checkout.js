@@ -106,12 +106,12 @@ const paidAccessHtml = (order) => darkEmail(`
       
       <div style="text-align:center;margin-bottom:40px;">
         ${
-          order.course_drive_url || order.drive_url
+          (order.course_drive_url || order.drive_url) && isHttpsUrl(order.course_drive_url || order.drive_url)
             ? `<a href="${order.course_drive_url || order.drive_url}" style="background:#25aef4;color:#000000;text-decoration:none;font-weight:700;font-size:14px;padding:16px 32px;border-radius:8px;display:inline-block;text-transform:uppercase;letter-spacing:1px;">Access Your Course Now</a>`
             : '<p style="color:#25aef4;font-weight:600;font-size:15px;padding:16px;border:1px dashed #25aef4;border-radius:8px;">The admin team will share your course access via email within 12 hours.</p>'
         }
         ${
-          order.course_discord_url || order.discord_url
+          (order.course_discord_url || order.discord_url) && isHttpsUrl(order.course_discord_url || order.discord_url)
             ? `<a href="${order.course_discord_url || order.discord_url}" style="margin-top:14px;background:#5865F2;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:16px 32px;border-radius:8px;display:inline-block;text-transform:uppercase;letter-spacing:1px;">Join the Course Discord</a>`
             : ''
         }
@@ -248,7 +248,7 @@ export default async function handler(req, res) {
   const expected = createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${razorpayOrderId}|${razorpayPaymentId}`).digest('hex');
   if (!safeEqual(expected, signature)) return json(res, 400, { error: 'Payment signature verification failed.' });
   const [gatewayOrder, gatewayPayment] = await Promise.all([razorpayRequest(`/orders/${razorpayOrderId}`), razorpayRequest(`/payments/${razorpayPaymentId}`)]);
-  if (gatewayOrder.amount !== checkout.finalAmount * 100 || gatewayOrder.currency !== 'INR' || gatewayOrder.notes?.course !== checkout.course.name || gatewayOrder.notes?.email !== checkout.email || gatewayPayment.order_id !== razorpayOrderId || gatewayPayment.amount !== gatewayOrder.amount || gatewayPayment.status !== 'captured') return json(res, 400, { error: 'Payment amount or status verification failed.' });
+  if (gatewayOrder.amount !== checkout.finalAmount * 100 || gatewayOrder.currency !== 'INR' || gatewayOrder.notes?.course !== checkout.course.name || gatewayOrder.notes?.email !== checkout.email || gatewayOrder.notes?.full_name !== checkout.fullName || gatewayOrder.notes?.phone !== checkout.phone || gatewayPayment.order_id !== razorpayOrderId || gatewayPayment.amount !== gatewayOrder.amount || gatewayPayment.status !== 'captured') return json(res, 400, { error: 'Payment amount or status verification failed.' });
   const { order, duplicate } = await recordVerifiedPayment(admin, checkout, razorpayOrderId, razorpayPaymentId);
   const delivery = await sendPaymentEmails(admin, order);
   return json(res, 200, { orderId: order.order_number || order.id, paymentStatus: 'paid', duplicate, ...delivery });
